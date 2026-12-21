@@ -1,0 +1,144 @@
+# OpenSSH RPM 上游包同步
+
+跟踪 [boypt/openssh-rpms](https://github.com/boypt/openssh-rpms) 的 release，把上游的 `.zip` 包重新打包成带本仓库 `universal-install.sh` 的 `.tgz`，发布到本仓库的 GitHub Release。EL5/6/7/8/9（x86_64、i686、aarch64）和 UOS 20 都处理。
+
+## 目录结构
+
+```
+.
+├── .github/workflows/sync-upstream.yml   # GitHub Actions 工作流
+├── scripts/sync-upstream.sh              # 实际执行同步的脚本
+├── universal-install.sh                  # 通用安装脚本（单一维护点）
+├── .gitattributes                        # 强制 LF 行尾
+├── .gitignore                            # 忽略构建产物
+└── README.md
+```
+
+## 工作流
+
+- 每天 UTC 02:00（北京时间 10:00）检查上游 latest release。
+- 也可在 Actions 里手动运行 `Sync upstream OpenSSH RPM packages`。
+
+手动参数：
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `upstream_tag` | 上游 release tag，留空表示 latest | 空 |
+| `asset_pattern` | 要处理的 asset 通配符 | `openssh_*_rpm-*.zip` |
+| `force` | 本仓库已有同 tag release 时也重新构建并覆盖 | `false` |
+
+## 输出资产
+
+每个上游 `.zip` 生成一个同名 `.tgz`：
+
+```
+<upstream-asset-name>.tgz
+```
+
+例如 `openssh_v10.6p2_b1_rpm-el9-x86_64.zip` 对应 `openssh_v10.6p2_b1_rpm-el9-x86_64.tgz`。具体版本、tag 和架构以最新 Release 为准：
+
+https://github.com/tttrove/openssh-rpms-repack/releases/latest
+
+Release 附带 `SHA256SUMS`。每个 tgz 包含顶层同名目录，内含上游的 3 个 RPM（`openssh`、`openssh-clients`、`openssh-server`）以及本仓库最新的 `universal-install.sh`（重命名为 `install.sh`）。
+
+解压后进入目录执行：
+
+```bash
+tar -xzf openssh_v10.6p2_b1_rpm-el9-x86_64.tgz
+cd openssh_v10.6p2_b1_rpm-el9-x86_64
+sudo bash install.sh
+```
+
+> **注意**：升级过程会重启 sshd。请保持当前 SSH 会话不要断开，另开一个新会话验证可以登录后再退出旧会话。
+
+## 支持的发行版
+
+| 上游资产 tag | EL 代际 | 上游 README 列出的适用发行版 |
+|---|---|---|
+| `rpm-el5-x86_64` / `rpm-el5-i686` | EL5 | CentOS 5 |
+| `rpm-el6-x86_64` | EL6 | CentOS 6、Amazon Linux 1 |
+| `rpm-el7-x86_64` / `rpm-el7-aarch64` | EL7 | CentOS 7、Oracle Linux 7、Amazon Linux 2、AnolisOS 7 |
+| `rpm-el8-x86_64` / `rpm-el8-aarch64` | EL8 | CentOS 8 / Stream 8、Rocky 8、AlmaLinux 8、Oracle Linux 8、openEuler 20.03 / 22.03、AnolisOS 8 |
+| `rpm-el9-x86_64` / `rpm-el9-aarch64` | EL9 | CentOS Stream 9、Rocky 9、AlmaLinux 9、Oracle Linux 9、Amazon Linux 2023、openEuler 24.03、AnolisOS 2023 |
+| `rpm-uos20-x86_64` / `rpm-uos20-aarch64` | UOS 20（EL8 基础） | UnionTech UOS V20 |
+
+安装脚本不写死发行版名称，而是从 `openssh-server` RPM 文件名推导目标代际与架构，并用以下条件做兼容性检查，因此同代衍生发行版也能直接使用：
+
+- 架构匹配（`x86_64` / `aarch64` / `i686`）；
+- 宿主 glibc 版本不低于 RPM 内 `GLIBC_*` 符号依赖的最高版本；
+- UOS 20 只能使用 `rpm-uos20-*` 包集（含 UOS 20 内核 `do_dup2()` 空指针补丁），普通 EL8 包集与 UOS 20 互不混用。
+
+最小化 EL9 系统若只缺 `initscripts` / `chkconfig` / `systemd-units` 这几个旧式兼容依赖，脚本会在确认没有其他缺失依赖后忽略它们继续安装（systemd 环境下不影响 sshd；容器内可直接启动 sshd 验证）；其他依赖缺失仍会报错退出。
+
+## 脚本修改的 SSH 配置
+
+安装脚本先备份 `/etc/ssh/sshd_config` 与 `/etc/pam.d/sshd`（`*.before`），安装 RPM 后恢复升级前的配置，再做几项校正：
+
+| 配置 | 作用 |
+|---|---|
+| `PermitRootLogin yes` | 避免新版本默认 `prohibit-password` 导致 root 无法登录，保证远程运维通道 |
+| `UsePAM yes` | 保持 PAM 账户与会话管理 |
+| `HostKeyAlgorithms +ssh-rsa` | 在默认算法上附加 `ssh-rsa`，兼容旧客户端；`+` 表示附加，不替换默认算法 |
+
+同时：
+
+- 删除旧的 `KexAlgorithms`、`GSSAPIKexAlgorithms`、`HostKeyAlgorithms` 行，避免旧算法清单覆盖新版默认值；
+- 清理旧版配置中已被 OpenSSH 10 移除的指令（如 EL5/6 的 `Protocol` 等），并在 `sshd -t` 报未知选项时自动定位删除对应指令后重试；
+- 重建 `/etc/ssh/sshd_config.d/99-elssh-defaults.conf`，只补充旧配置中缺失的 `PermitRootLogin` / `PasswordAuthentication` / `UsePAM`，不覆盖用户显式配置；
+- 通过 `sshd -t` 校验后才重启服务；兼容 systemd（EL7+）、SysVinit（EL5/6），在无 systemd 的容器/chroot 测试环境中直接启动 sshd 做验证；
+- 清理可能冲突的旧可选子包（`openssh-askpass`、`openssh-keycat`、`openssh-cavs`、`openssh-askpass-gnome`、`openssh-debuginfo`、`openssh-help`、`openssh-server-sysvinit`）；
+- 安装仅使用本地 `rpm` 事务，不调用 `yum`/`dnf` 联网，无外网环境可用。
+
+这些是运维兜底策略，不是密码、密钥或账号凭据；脚本里没有主机地址、用户名或密码。建议先在测试机验证。
+
+> 本项目不是 boypt/openssh-rpms 的官方项目，只是基于其 release 重新打包。
+
+## 首次使用
+
+1. 创建 GitHub 仓库，推上去：
+
+   ```bash
+   git init
+   git add .
+   git commit -m "Add OpenSSH RPM upstream sync workflow"
+   git branch -M main
+   git remote add origin git@github.com:<owner>/<repo>.git
+   git push -u origin main
+   ```
+
+2. 在 Settings → Actions → General → Workflow permissions 选择 Read and write permissions，否则 `GITHUB_TOKEN` 无法创建 Release。
+
+3. 在 Actions 里手动运行一次，或等定时任务。
+
+工作流使用自带的 `GITHUB_TOKEN`，不需要额外 secret。
+
+## 本地测试
+
+需要已登录 `gh`。先只构建、不发布：
+
+```bash
+gh auth status
+
+DRY_RUN=true \
+TARGET_REPO=<owner>/<repo> \
+UPSTREAM_REPO=boypt/openssh-rpms \
+bash scripts/sync-upstream.sh
+```
+
+若网络环境需要代理，可先设置 `HTTP_PROXY` / `HTTPS_PROXY`。确认 `dist/` 里的文件没问题后，去掉 `DRY_RUN=true` 再运行一次，才会发布 Release。也可以用 `ASSET_PATTERN` 只处理部分资产，例如 `ASSET_PATTERN='openssh_*_rpm-el9-x86_64.zip'`。
+
+脚本流程：
+
+1. 读取上游最新 tag（或 `UPSTREAM_TAG` 指定的 tag）。
+2. 本仓库已有同 tag 的 Release 时跳过。
+3. 下载匹配 `ASSET_PATTERN` 的 `.zip`，默认全部，并校验压缩包完整性。
+4. 解压，只留 RPM，注入 `universal-install.sh` 为 `install.sh`。
+5. 重打成同名 `.tgz`。
+6. 生成 `SHA256SUMS` 和 release notes；`DRY_RUN=true` 时停止，否则发布 Release。
+
+## 维护
+
+- 安装逻辑只改 `universal-install.sh`，下次构建自动注入。
+- 只处理部分资产时，手动触发并改 `asset_pattern`，例如 `openssh_*_rpm-el9-x86_64.zip`。
+- Release tag 与上游一致，已存在时跳过；要重建时勾选 `force`。
+- 已在 Docker 中基于 CentOS 5.11、6.10、7.9、8.4、Stream 9 和 UOS Server 20（x86_64）验证：从发行版自带 OpenSSH 升级（含旧 sshd_config/PAM 配置）、全新安装、实际 SSH 公钥登录，以及错误包集/架构的拒绝逻辑。

@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# 同步 boypt/openssh-rpms 的最新 release：
+#   1. 下载上游 release 中所有匹配的 .zip 资产
+#   2. 解压并只保留 RPM 文件
+#   3. 注入本仓库的 universal-install.sh（重命名为 install.sh）
+#   4. 重新打包为同名 .tgz
+#   5. 创建/更新本仓库的 GitHub Release 并上传 assets 与 SHA256SUMS
+#
+# 依赖：gh、bash、unzip、tar、md5sum、sha256sum
+set -euo pipefail
+
+UPSTREAM_REPO="${UPSTREAM_REPO:-boypt/openssh-rpms}"
+TARGET_REPO="${TARGET_REPO:?TARGET_REPO is required}"
+UNIVERSAL_INSTALL="${UNIVERSAL_INSTALL:-universal-install.sh}"
+ASSET_PATTERN="${ASSET_PATTERN:-openssh_*_rpm-*.zip}"
+FORCE="${FORCE:-false}"
+DRY_RUN="${DRY_RUN:-false}"
+UPSTREAM_TAG="${UPSTREAM_TAG:-}"
+
+if [ ! -f "$UNIVERSAL_INSTALL" ]; then
+  echo "ERROR: $UNIVERSAL_INSTALL not found" >&2
+  exit 1
+fi
+bash -n "$UNIVERSAL_INSTALL"
+
+if [ -n "$UPSTREAM_TAG" ]; then
+  TAG="$UPSTREAM_TAG"
+else
+  TAG=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name)
+fi
+
+if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+  echo "ERROR: could not resolve upstream release tag" >&2
+  exit 1
+fi
+
+echo "Upstream: ${UPSTREAM_REPO}@${TAG}"
+echo "Target:   ${TARGET_REPO}"
+echo "Pattern:  ${ASSET_PATTERN}"
+
+if [ "$DRY_RUN" != "true" ] && gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
+  echo "Release ${TAG} already exists in ${TARGET_REPO}; nothing to do."
+  exit 0
+fi
+
+rm -rf upstream work dist
+mkdir -p upstream work dist
+
+mapfile -t ALL_ASSETS < <(gh release view "$TAG" --repo "$UPSTREAM_REPO" --json assets --jq '.assets[].name')
+ASSETS=()
+for asset in "${ALL_ASSETS[@]}"; do
+  # shellcheck disable=SC2053
+  if [[ "$asset" == $ASSET_PATTERN ]]; then
+    ASSETS+=("$asset")
+  fi
+done
+
+if [ "${#ASSETS[@]}" -eq 0 ]; then
+  echo "ERROR: no upstream assets match pattern ${ASSET_PATTERN}" >&2
+  exit 1
+fi
+
+for asset in "${ASSETS[@]}"; do
+  echo "Downloading ${asset}..."
+  ok=false
+  for attempt in 1 2 3; do
+    rm -f "upstream/${asset}"
+    if gh release download "$TAG" \
+      --repo "$UPSTREAM_REPO" \
+      --pattern "$asset" \
+      --dir upstream \
+      --clobber &&
+      [ -s "upstream/${asset}" ] &&
+      unzip -tq "upstream/${asset}" >/dev/null 2>&1; then
+      ok=true
+      break
+    fi
+    echo "::warning::download failed or invalid archive for ${asset} (attempt ${attempt}/3)"
+    rm -f "upstream/${asset}"
+    sleep 3
+  done
+  if [ "$ok" != "true" ]; then
+    echo "::warning::could not download ${asset}; skipping"
+  fi
+done
+
+found=0
+for archive in upstream/*.zip; do
+  [ -f "$archive" ] || continue
+
+  name=$(basename "$archive" .zip)
+  echo "Building ${name}.tgz from ${archive}..."
+
+  tmp=$(mktemp -d)
+  if ! unzip -qq "$archive" -d "$tmp"; then
+    echo "ERROR: cannot extract ${archive}" >&2
+    rm -rf "$tmp"
+    exit 1
+  fi
+
+  if [ -d "$tmp/$name" ]; then
+    src="$tmp/$name"
+  else
+    # 上游 zip 一般是扁平结构；兼容只有一个顶层目录的情况
+    top_entries=$(find "$tmp" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')
+    top_dirs=$(find "$tmp" -mindepth 1 -maxdepth 1 -type d)
+    if [ "$top_entries" -eq 1 ] && [ -n "$top_dirs" ] && [ -d "$top_dirs" ]; then
+      src="$top_dirs"
+    else
+      src="$tmp"
+    fi
+  fi
+  if [ ! -d "$src" ]; then
+    echo "ERROR: cannot find payload directory in ${archive}" >&2
+    rm -rf "$tmp"
+    exit 1
+  fi
+
+  mkdir -p "work/$name"
+  cp -a "$src"/. "work/$name"/
+  rm -rf "$tmp"
+
+  # 只保留 RPM，移除上游自带的说明文件或脚本
+  find "work/$name" -mindepth 1 -maxdepth 1 ! -name '*.rpm' -exec rm -rf {} +
+
+  for required in 'openssh-[0-9]*.rpm' 'openssh-clients-*.rpm' 'openssh-server-*.rpm'; do
+    # shellcheck disable=SC2086
+    count=$(find "work/$name" -maxdepth 1 -type f -name "$required" | wc -l | tr -d ' ')
+    if [ "$count" -ne 1 ]; then
+      echo "ERROR: ${name} expected exactly 1 file matching ${required}, got ${count}" >&2
+      exit 1
+    fi
+  done
+
+  count=$(find "work/$name" -maxdepth 1 -type f -name '*.rpm' | wc -l | tr -d ' ')
+  if [ "$count" -ne 3 ]; then
+    echo "::warning::${name} contains ${count} rpm files (expected 3)"
+  fi
+
+  cp "$UNIVERSAL_INSTALL" "work/$name/install.sh"
+  chmod 755 "work/$name/install.sh"
+  bash -n "work/$name/install.sh"
+
+  expected_md5=$(md5sum "$UNIVERSAL_INSTALL" | awk '{print $1}')
+  actual_md5=$(md5sum "work/$name/install.sh" | awk '{print $1}')
+  if [ "$expected_md5" != "$actual_md5" ]; then
+    echo "ERROR: install.sh md5 mismatch in ${name}" >&2
+    exit 1
+  fi
+
+  tar -czf "dist/${name}.tgz" -C work "$name"
+  found=$((found + 1))
+done
+
+if [ "$found" -eq 0 ]; then
+  echo "ERROR: no packages were built" >&2
+  exit 1
+fi
+
+cd dist
+: > SHA256SUMS
+for f in *.tgz; do
+  hash=$(sha256sum "$f" | awk '{print $1}')
+  echo "${hash}  ${f}" >> SHA256SUMS
+done
+cd ..
+
+{
+  echo "## Upstream"
+  echo ""
+  echo "- Repository: \`${UPSTREAM_REPO}\`"
+  echo "- Release: \`${TAG}\`"
+  echo ""
+  echo "## Assets"
+  echo ""
+  echo "| File | SHA256 |"
+  echo "|------|--------|"
+  while read -r hash file; do
+    echo "| \`${file}\` | \`${hash}\` |"
+  done < dist/SHA256SUMS
+  echo ""
+  echo "Generated by GitHub Actions. \`universal-install.sh\` has been injected into every tgz as \`install.sh\`."
+  echo ""
+  echo "Supported: EL5/EL6/EL7/EL8/EL9 and UOS 20 (see README)."
+} > release-notes.md
+
+cat release-notes.md
+
+if [ "$DRY_RUN" = "true" ]; then
+  echo "DRY_RUN: built assets in dist/, skipping publish."
+  ls -lh dist/
+  exit 0
+fi
+
+if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+  gh release upload "$TAG" dist/*.tgz dist/SHA256SUMS \
+    --repo "$TARGET_REPO" --clobber
+else
+  gh release create "$TAG" dist/*.tgz dist/SHA256SUMS \
+    --repo "$TARGET_REPO" \
+    --title "OpenSSH RPM ${TAG}" \
+    --notes-file release-notes.md
+fi
+
+echo "Published ${TAG} to ${TARGET_REPO}."
