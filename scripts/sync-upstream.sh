@@ -195,6 +195,8 @@ fi
 if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
   gh release upload "$TAG" dist/*.tgz dist/SHA256SUMS \
     --repo "$TARGET_REPO" --clobber
+  # 覆盖已有 Release 时同步更新 release notes，避免说明里的旧 SHA256 与资产不一致
+  gh release edit "$TAG" --repo "$TARGET_REPO" --notes-file release-notes.md
 else
   gh release create "$TAG" dist/*.tgz dist/SHA256SUMS \
     --repo "$TARGET_REPO" \
