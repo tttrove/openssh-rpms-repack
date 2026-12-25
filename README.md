@@ -2,6 +2,8 @@
 
 跟踪 [boypt/openssh-rpms](https://github.com/boypt/openssh-rpms) 的 release，把上游的 `.zip` 包重新打包成带本仓库 `universal-install.sh` 的 `.tgz`，发布到本仓库的 GitHub Release。EL5/6/7/8/9（x86_64、i686、aarch64）和 UOS 20 都处理。
 
+`universal-install.sh` 与 `openssh-deb-repack` 共用同一份实现：自动按目录内的包文件识别 DEB/RPM 包集，包管理器相关逻辑分流，配置校正与重启验收逻辑保持一致。
+
 ## 目录结构
 
 ```
@@ -72,7 +74,7 @@ sudo bash install.sh
 
 ## 脚本修改的 SSH 配置
 
-安装脚本先备份 `/etc/ssh/sshd_config` 与 `/etc/pam.d/sshd`（`*.before`），安装 RPM 后恢复升级前的配置，再做几项校正：
+安装脚本先备份 `/etc/ssh/sshd_config` 与 `/etc/pam.d/sshd`（`*.before`）；安装 RPM 前先移走旧 `sshd_config`，让 RPM 铺一份全新默认配置，避免 `%postun` 自动重启时读到带废弃指令的旧配置而启动失败；安装完成后恢复升级前配置，再做以下统一校正（与 DEB 仓库相同）：
 
 | 配置 | 作用 |
 |---|---|
@@ -80,11 +82,15 @@ sudo bash install.sh
 | `UsePAM yes` | 保持 PAM 账户与会话管理 |
 | `HostKeyAlgorithms +ssh-rsa` | 在默认算法上附加 `ssh-rsa`，兼容旧客户端；`+` 表示附加，不替换默认算法 |
 
+三项强制策略会先删除旧活动行，再统一插入到第一个 `Match` 之前，保证属于全局配置。
+
 同时：
 
-- 删除旧的 `KexAlgorithms`、`GSSAPIKexAlgorithms`、`HostKeyAlgorithms` 行，避免旧算法清单覆盖新版默认值；
-- 清理旧版配置中已被 OpenSSH 10 移除的指令（如 EL5/6 的 `Protocol` 等），并在 `sshd -t` 报未知选项时自动定位删除对应指令后重试；
-- 重建 `/etc/ssh/sshd_config.d/99-elssh-defaults.conf`，只补充旧配置中缺失的 `PermitRootLogin` / `PasswordAuthentication` / `UsePAM`，不覆盖用户显式配置；
+- 删除旧的 `KexAlgorithms`、`HostKeyAlgorithms` 行，避免旧算法清单覆盖新版默认值；
+- 删除所有生效的 `GSSAPI*` 配置行（如 `GSSAPIAuthentication`、`GSSAPICleanupCredentials`、`GSSAPIKexAlgorithms`）。Debian/Ubuntu 10.4+ 的 OpenSSH 主包已移除 GSS-API 支持，重打包集不含独立 GSSAPI 包，保留会在新版 `sshd -t` 产生 `Unsupported option` 告警；
+- 确保 `sshd_config` 包含 `/etc/ssh/sshd_config.d/*.conf`，并重建 `/etc/ssh/sshd_config.d/99-openssh-repack-defaults.conf`（同时清理旧 `99-elssh-defaults.conf`），只补充旧配置中缺失的 `PermitRootLogin` / `PasswordAuthentication` / `UsePAM`，不覆盖用户显式配置；
+- 清理 OpenSSH 10 已移除的旧指令（如 EL5/6 的 `Protocol` 等），并在 `sshd -t` 报 `Bad configuration option` 或 `Unsupported option` 时自动定位删除对应指令后重试；同时清理 `ssh_config` 中客户端旧指令；
+- 修复旧 10.6p1 `sshd-keygen.service` 的相对路径问题；
 - 通过 `sshd -t` 校验后才重启服务；兼容 systemd（EL7+）、SysVinit（EL5/6），在无 systemd 的容器/chroot 测试环境中直接启动 sshd 做验证；
 - 清理可能冲突的旧可选子包（`openssh-askpass`、`openssh-keycat`、`openssh-cavs`、`openssh-askpass-gnome`、`openssh-debuginfo`、`openssh-help`、`openssh-server-sysvinit`）；
 - 安装仅使用本地 `rpm` 事务，不调用 `yum`/`dnf` 联网，无外网环境可用。
@@ -138,7 +144,7 @@ bash scripts/sync-upstream.sh
 
 ## 维护
 
-- 安装逻辑只改 `universal-install.sh`，下次构建自动注入。
+- 安装逻辑只改 `universal-install.sh`，下次构建自动注入。该脚本与 `openssh-deb-repack` 共用同一份实现（自动识别 DEB/RPM 包集），同步修改时两边保持一致。
 - 只处理部分资产时，手动触发并改 `asset_pattern`，例如 `openssh_*_rpm-el9-x86_64.zip`。
 - Release tag 与上游一致，已存在时跳过；要重建时勾选 `force`。
 - 已在 Docker 中基于 CentOS 5.11、6.10、7.9、8.4、Stream 9 和 UOS Server 20（x86_64）验证：从发行版自带 OpenSSH 升级（含旧 sshd_config/PAM 配置）、全新安装、实际 SSH 公钥登录，以及错误包集/架构的拒绝逻辑。
