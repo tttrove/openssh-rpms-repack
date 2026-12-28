@@ -61,13 +61,15 @@ https://github.com/tttrove/openssh-rpms-repack/releases/latest
 
 Release 附带 `SHA256SUMS`。每个 tgz 包含顶层同名目录，内含上游的 3 个 RPM（`openssh`、`openssh-clients`、`openssh-server`）以及本仓库最新的 `universal-install.sh`（重命名为 `install.sh`）。
 
-解压后进入目录执行：
+解压后进入目录执行（`install.sh` 打包时已带可执行权限，默认 `NEEDRESTART_MODE=l`）：
 
 ```bash
-tar -xzf openssh_v10.6p2_b1_rpm-el9-x86_64.tgz
-cd openssh_v10.6p2_b1_rpm-el9-x86_64
-sudo NEEDRESTART_MODE=l bash install.sh
+tar -xzf openssh_<version>_<build>_rpm-<tag>.tgz
+cd openssh_<version>_<build>_rpm-<tag>
+sudo ./install.sh
 ```
+
+其中 `<version>`、`<build>` 以实际资产名为准，`<tag>` 形如 `el8-x86_64`、`uos20-x86_64`。
 
 ### 非交互执行与环境变量
 
@@ -80,17 +82,17 @@ sudo NEEDRESTART_MODE=l bash install.sh
 
 `NEEDRESTART_MODE` 默认使用 `l` 而不是 `a`：`a` 会在安装结束后自动重启使用旧库的服务，在生产 Docker 宿主机上可能重启 docker/containerd 导致业务中断。OpenSSH 的 ssh/sshd 由脚本在 `sshd -t` 校验通过后自行重启，不需要 needrestart 代劳。
 
-如需在 `sudo` 下显式传入或临时覆盖环境变量，把变量放在 `sudo` 之后、命令之前：
+如需在 `sudo` 下显式传入或临时覆盖环境变量，推荐统一使用 `sudo env 变量=值 ./install.sh` 写法（兼容 `env_reset` 以及仅授权具体命令、未授予 `SETENV` 标签的 sudoers 配置；直接写 `sudo 变量=值 ./install.sh` 在后者会被拒绝）：
 
 ```bash
-# 推荐：显式指定安全模式（与脚本默认一致）
-sudo NEEDRESTART_MODE=l bash install.sh
+# 直接执行：脚本默认 NEEDRESTART_MODE=l，非交互且不自动重启其他服务
+sudo ./install.sh
 
-# 等价写法（sudoers 限制命令行环境变量时使用）
-sudo env NEEDRESTART_MODE=l bash install.sh
+# 显式指定安全模式（与默认一致，最通用写法）
+sudo env NEEDRESTART_MODE=l ./install.sh
 
-# 仅在明确需要自动重启其他服务时覆盖
-sudo NEEDRESTART_MODE=a bash install.sh
+# 仅在明确需要自动重启其他服务时覆盖为 a
+sudo env NEEDRESTART_MODE=a ./install.sh
 ```
 
 > **注意**：升级过程会重启 sshd。请保持当前 SSH 会话不要断开，另开一个新会话验证可以登录后再退出旧会话。
