@@ -69,7 +69,29 @@ cd openssh_v10.6p2_b1_rpm-el9-x86_64
 sudo NEEDRESTART_MODE=l bash install.sh
 ```
 
-> **生产/Docker 宿主机注意**：共享脚本默认设置 `NEEDRESTART_MODE=l`（仅列出待重启项、不自动重启服务），避免在带 needrestart 的 Ubuntu 等主机上安装 OpenSSH 时被自动重启 docker/containerd 等业务服务；建议执行时显式带上 `NEEDRESTART_MODE=l`，如需自动重启可自行覆盖为 `a`。脚本只会在 `sshd -t` 通过后重启 ssh/sshd。
+### 非交互执行与环境变量
+
+为避免 Ubuntu 上的 needrestart 弹出交互式“待重启服务”清单、中断批量升级，脚本内部默认采用以下非交互设置：
+
+- `DEBIAN_FRONTEND=noninteractive`：禁止 debconf 交互提问；
+- `NEEDRESTART_MODE=l`：needrestart 只列出待重启项、不自动重启服务，同时避免交互式待重启清单打断批量升级；
+- `UCF_FORCE_CONFFOLD=1`：保留已有配置文件，conffile 冲突时不询问；
+- `APT_LISTCHANGES_FRONTEND=none`：不弹出 changelog 查看器。
+
+`NEEDRESTART_MODE` 默认使用 `l` 而不是 `a`：`a` 会在安装结束后自动重启使用旧库的服务，在生产 Docker 宿主机上可能重启 docker/containerd 导致业务中断。OpenSSH 的 ssh/sshd 由脚本在 `sshd -t` 校验通过后自行重启，不需要 needrestart 代劳。
+
+如需在 `sudo` 下显式传入或临时覆盖环境变量，把变量放在 `sudo` 之后、命令之前：
+
+```bash
+# 推荐：显式指定安全模式（与脚本默认一致）
+sudo NEEDRESTART_MODE=l bash install.sh
+
+# 等价写法（sudoers 限制命令行环境变量时使用）
+sudo env NEEDRESTART_MODE=l bash install.sh
+
+# 仅在明确需要自动重启其他服务时覆盖
+sudo NEEDRESTART_MODE=a bash install.sh
+```
 
 > **注意**：升级过程会重启 sshd。请保持当前 SSH 会话不要断开，另开一个新会话验证可以登录后再退出旧会话。
 
