@@ -2,34 +2,52 @@
 
 跟踪 [boypt/openssh-rpms](https://github.com/boypt/openssh-rpms) 的 release，把上游的 `.zip` 包重新打包成带本仓库 `universal-install.sh` 的 `.tgz`，发布到本仓库的 GitHub Release。EL5/6/7/8/9（x86_64、i686、aarch64）和 UOS 20 都处理。
 
-`universal-install.sh` 与 `openssh-deb-repack` 共用同一份实现：自动按目录内的包文件识别 DEB/RPM 包集，包管理器相关逻辑分流，配置校正与重启验收逻辑保持一致。
+本仓库与姊妹项目 [openssh-deb-repack](https://github.com/tttrove/openssh-deb-repack) 共用同一份 `universal-install.sh`（自动识别目录内的 DEB/RPM 包集），工作流、输出资产结构、SSH 配置策略和文档结构保持一致；区别只在包格式与适用发行版。
 
-## 目录结构
+> 本项目不是 boypt/openssh-rpms 的官方项目，只是基于其 release 重新打包。
 
-```
-.
-├── .github/workflows/sync-upstream.yml   # GitHub Actions 工作流
-├── scripts/sync-upstream.sh              # 实际执行同步的脚本
-├── universal-install.sh                  # 通用安装脚本（单一维护点）
-├── .gitattributes                        # 强制 LF 行尾
-├── .gitignore                            # 忽略构建产物
-└── README.md
-```
+## 支持的发行版
 
-## 工作流
+以下表格原样引用上游 [boypt/openssh-rpms README](https://github.com/boypt/openssh-rpms#supported-tested-distro)：
 
-- 每天 UTC 02:00（北京时间 10:00）检查上游 latest release。
-- 也可在 Actions 里手动运行 `Sync upstream OpenSSH RPM packages`。
+### Supported (tested) Distro:
 
-手动参数：
+| Distro         | Version        | Arch                | Recommended EL RPMs                                                  |
+|----------------|----------------|---------------------|----------------------------------------------------------------------|
+| CentOS          | 5               | x86_64 / i686        | EL 5 (`rpm-el5-x86_64`, `rpm-el5-i686`)              |
+| CentOS          | 6               | x86_64               | EL 6 (`rpm-el6-x86_64`)                              |
+| CentOS          | 7               | x86_64 / aarch64     | EL 7 (`rpm-el7-x86_64`, `rpm-el7-aarch64`)           |
+| CentOS          | 8               | x86_64 / aarch64     | EL 8 (`rpm-el8-x86_64`, `rpm-el8-aarch64`)           |
+| CentOS Stream   | 8               | x86_64 / aarch64     | EL 8 (`rpm-el8-x86_64`, `rpm-el8-aarch64`)           |
+| CentOS Stream   | 9               | x86_64 / aarch64     | EL 9 (`rpm-el9-x86_64`, `rpm-el9-aarch64`)           |
+| Rocky Linux     | 8               | x86_64 / aarch64     | EL 8 (`rpm-el8-x86_64`, `rpm-el8-aarch64`)           |
+| Rocky Linux     | 9               | x86_64 / aarch64     | EL 9 (`rpm-el9-x86_64`, `rpm-el9-aarch64`)           |
+| AlmaLinux       | 8               | x86_64 / aarch64     | EL 8 (`rpm-el8-x86_64`, `rpm-el8-aarch64`)           |
+| AlmaLinux       | 9               | x86_64 / aarch64     | EL 9 (`rpm-el9-x86_64`, `rpm-el9-aarch64`)           |
+| Oracle Linux    | 7               | x86_64 / aarch64     | EL 7 (`rpm-el7-x86_64`, `rpm-el7-aarch64`)           |
+| Oracle Linux    | 8               | x86_64 / aarch64     | EL 8 (`rpm-el8-x86_64`, `rpm-el8-aarch64`)           |
+| Oracle Linux    | 9               | x86_64 / aarch64     | EL 9 (`rpm-el9-x86_64`, `rpm-el9-aarch64`)           |
+| Amazon Linux    | 1               | x86_64               | EL 6 (`rpm-el6-x86_64`)                              |
+| Amazon Linux    | 2               | x86_64 / aarch64     | EL 7 (`rpm-el7-x86_64`, `rpm-el7-aarch64`)           |
+| Amazon Linux    | 2023            | x86_64 / aarch64     | EL 9 (`rpm-el9-x86_64`, `rpm-el9-aarch64`)           |
+| UnionTech UOS   | V20             | x86_64 / aarch64     | **UOS20** (`rpm-uos20-x86_64`, `rpm-uos20-aarch64`)  |
+| openEuler       | 20.03           | x86_64 / aarch64     | EL 8 (`rpm-el8-x86_64`, `rpm-el8-aarch64`)           |
+| openEuler       | 22.03           | x86_64 / aarch64     | EL 8 (`rpm-el8-x86_64`, `rpm-el8-aarch64`)           |
+| openEuler       | 24.03           | x86_64 / aarch64     | EL 9 (`rpm-el9-x86_64`, `rpm-el9-aarch64`)           |
+| AnolisOS        | 7               | x86_64 / aarch64     | EL 7 (`rpm-el7-x86_64`, `rpm-el7-aarch64`)           |
+| AnolisOS        | 8               | x86_64 / aarch64     | EL 8 (`rpm-el8-x86_64`, `rpm-el8-aarch64`)           |
+| AnolisOS        | 2023            | x86_64 / aarch64     | EL 9 (`rpm-el9-x86_64`, `rpm-el9-aarch64`)           |
 
-| 参数 | 说明 | 默认 |
-|---|---|---|
-| `upstream_tag` | 上游 release tag，留空表示 latest | 空 |
-| `asset_pattern` | 要处理的 asset 通配符 | `openssh_*_rpm-*.zip` |
-| `force` | 本仓库已有同 tag release 时也重新构建并覆盖 | `false` |
+表格中 “Recommended EL RPMs” 列就是本仓库 Release 资产对应的 tag 后缀（例如 `rpm-el8-x86_64` 对应 `openssh_v<version>_<build>_rpm-el8-x86_64.tgz`），选择与你的发行版/架构匹配的 `.tgz` 即可。
 
-## 输出资产
+本仓库会重新打包上游 release 中的全部 `openssh_*_rpm-*.zip` 资产。安装脚本不硬编码发行版名称，而是按以下规则校验：
+
+- 架构匹配（`x86_64` / `aarch64` / `i686`）；
+- 宿主 glibc 版本不低于 RPM 依赖声明的最高 `GLIBC_x.y` 符号；
+- UOS 20 只能使用 `rpm-uos20-*` 包集（含 UOS 20 内核 `do_dup2()` 空指针补丁），普通 EL8 与 UOS 20 互不混用；
+- 最小化 EL9 系统若只缺 `initscripts` / `chkconfig` / `systemd-units` 这几个旧式兼容依赖，脚本会在确认无其他缺失依赖后忽略它们继续安装。
+
+## 输出资产与安装
 
 每个上游 `.zip` 生成一个同名 `.tgz`：
 
@@ -48,33 +66,16 @@ Release 附带 `SHA256SUMS`。每个 tgz 包含顶层同名目录，内含上游
 ```bash
 tar -xzf openssh_v10.6p2_b1_rpm-el9-x86_64.tgz
 cd openssh_v10.6p2_b1_rpm-el9-x86_64
-sudo bash install.sh
+sudo NEEDRESTART_MODE=l bash install.sh
 ```
+
+> **生产/Docker 宿主机注意**：共享脚本默认设置 `NEEDRESTART_MODE=l`（仅列出待重启项、不自动重启服务），避免在带 needrestart 的 Ubuntu 等主机上安装 OpenSSH 时被自动重启 docker/containerd 等业务服务；建议执行时显式带上 `NEEDRESTART_MODE=l`，如需自动重启可自行覆盖为 `a`。脚本只会在 `sshd -t` 通过后重启 ssh/sshd。
 
 > **注意**：升级过程会重启 sshd。请保持当前 SSH 会话不要断开，另开一个新会话验证可以登录后再退出旧会话。
 
-## 支持的发行版
+## 安装脚本行为
 
-| 上游资产 tag | EL 代际 | 上游 README 列出的适用发行版 |
-|---|---|---|
-| `rpm-el5-x86_64` / `rpm-el5-i686` | EL5 | CentOS 5 |
-| `rpm-el6-x86_64` | EL6 | CentOS 6、Amazon Linux 1 |
-| `rpm-el7-x86_64` / `rpm-el7-aarch64` | EL7 | CentOS 7、Oracle Linux 7、Amazon Linux 2、AnolisOS 7 |
-| `rpm-el8-x86_64` / `rpm-el8-aarch64` | EL8 | CentOS 8 / Stream 8、Rocky 8、AlmaLinux 8、Oracle Linux 8、openEuler 20.03 / 22.03、AnolisOS 8 |
-| `rpm-el9-x86_64` / `rpm-el9-aarch64` | EL9 | CentOS Stream 9、Rocky 9、AlmaLinux 9、Oracle Linux 9、Amazon Linux 2023、openEuler 24.03、AnolisOS 2023 |
-| `rpm-uos20-x86_64` / `rpm-uos20-aarch64` | UOS 20（EL8 基础） | UnionTech UOS V20 |
-
-安装脚本不写死发行版名称，而是从 `openssh-server` RPM 文件名推导目标代际与架构，并用以下条件做兼容性检查，因此同代衍生发行版也能直接使用：
-
-- 架构匹配（`x86_64` / `aarch64` / `i686`）；
-- 宿主 glibc 版本不低于 RPM 内 `GLIBC_*` 符号依赖的最高版本；
-- UOS 20 只能使用 `rpm-uos20-*` 包集（含 UOS 20 内核 `do_dup2()` 空指针补丁），普通 EL8 包集与 UOS 20 互不混用。
-
-最小化 EL9 系统若只缺 `initscripts` / `chkconfig` / `systemd-units` 这几个旧式兼容依赖，脚本会在确认没有其他缺失依赖后忽略它们继续安装（systemd 环境下不影响 sshd；容器内可直接启动 sshd 验证）；其他依赖缺失仍会报错退出。
-
-## 脚本修改的 SSH 配置
-
-安装脚本先备份 `/etc/ssh/sshd_config` 与 `/etc/pam.d/sshd`（`*.before`）；安装 RPM 前先移走旧 `sshd_config`，让 RPM 铺一份全新默认配置，避免 `%postun` 自动重启时读到带废弃指令的旧配置而启动失败；安装完成后恢复升级前配置，再做以下统一校正（与 DEB 仓库相同）：
+`universal-install.sh` 在安装前备份 `/etc/ssh/sshd_config` 与 `/etc/pam.d/sshd`（`*.before`），安装完成后恢复升级前的配置，再做统一的 SSH 安全算法与登录策略校正：
 
 | 配置 | 作用 |
 |---|---|
@@ -87,17 +88,46 @@ sudo bash install.sh
 同时：
 
 - 删除旧的 `KexAlgorithms`、`HostKeyAlgorithms` 行，避免旧算法清单覆盖新版默认值；
-- 删除所有生效的 `GSSAPI*` 配置行（如 `GSSAPIAuthentication`、`GSSAPICleanupCredentials`、`GSSAPIKexAlgorithms`）。Debian/Ubuntu 10.4+ 的 OpenSSH 主包已移除 GSS-API 支持，重打包集不含独立 GSSAPI 包，保留会在新版 `sshd -t` 产生 `Unsupported option` 告警；
+- 删除所有生效的 `GSSAPI*` 配置行（如 `GSSAPIAuthentication`、`GSSAPICleanupCredentials`、`GSSAPIKexAlgorithms`），新版 OpenSSH 已移除 GSS-API 支持，重打包集不含 GSSAPI 模块，保留会在 `sshd -t` 产生 `Unsupported option` 告警；
 - 确保 `sshd_config` 包含 `/etc/ssh/sshd_config.d/*.conf`，并重建 `/etc/ssh/sshd_config.d/99-openssh-repack-defaults.conf`（同时清理旧 `99-elssh-defaults.conf`），只补充旧配置中缺失的 `PermitRootLogin` / `PasswordAuthentication` / `UsePAM`，不覆盖用户显式配置；
-- 清理 OpenSSH 10 已移除的旧指令（如 EL5/6 的 `Protocol` 等），并在 `sshd -t` 报 `Bad configuration option` 或 `Unsupported option` 时自动定位删除对应指令后重试；同时清理 `ssh_config` 中客户端旧指令；
-- 修复旧 10.6p1 `sshd-keygen.service` 的相对路径问题；
-- 通过 `sshd -t` 校验后才重启服务；兼容 systemd（EL7+）、SysVinit（EL5/6），在无 systemd 的容器/chroot 测试环境中直接启动 sshd 做验证；
-- 清理可能冲突的旧可选子包（`openssh-askpass`、`openssh-keycat`、`openssh-cavs`、`openssh-askpass-gnome`、`openssh-debuginfo`、`openssh-help`、`openssh-server-sysvinit`）；
-- 安装仅使用本地 `rpm` 事务，不调用 `yum`/`dnf` 联网，无外网环境可用。
+- 清理 OpenSSH 10 已移除的旧指令（如 `Protocol`、`RSAAuthentication` 等），并在 `sshd -t` 报 `Bad configuration option` 或 `Unsupported option` 时自动定位并删除对应指令后重试；同时清理 `/etc/ssh/ssh_config` 中客户端旧指令；
+- 修复旧 10.6p1 `sshd-keygen.service` 的相对路径问题（幂等）；
+- 通过 `sshd -t` 校验后才重启服务；兼容 systemd、SysVinit（EL5/6），在无 systemd 的容器/chroot 测试环境中直接启动 sshd 验证；
+- 默认 `NEEDRESTART_MODE=l`（只列出待重启项、不自动重启服务），避免带 needrestart 的生产 Docker 宿主机在安装 OpenSSH 时被自动重启 docker/containerd 等业务服务；可用环境变量覆盖为 `a`/`i`；
+- 仅从本地包安装，不访问网络：RPM 使用本地 `rpm` 事务，DEB 使用本地 `apt-get install ./xxx.deb`。
+
+RPM 包集额外行为：
+
+- 安装前先把旧 `sshd_config` 移走，让 RPM 铺一份全新的默认配置，避免 `%postun` 自动重启时读到带废弃指令的旧配置而启动失败；安装后再恢复旧配置并校正；
+- 安装前清理可能冲突的旧可选子包（`openssh-askpass`、`openssh-keycat`、`openssh-cavs`、`openssh-askpass-gnome`、`openssh-debuginfo`、`openssh-help`、`openssh-server-sysvinit`）；
+- 不调用 `yum`/`dnf` 联网；若只缺少 `initscripts` / `chkconfig` / `systemd-units` 这类旧式兼容依赖，忽略后继续安装，其他依赖缺失仍会报错退出。
 
 这些是运维兜底策略，不是密码、密钥或账号凭据；脚本里没有主机地址、用户名或密码。建议先在测试机验证。
 
-> 本项目不是 boypt/openssh-rpms 的官方项目，只是基于其 release 重新打包。
+## 工作流
+
+- 每天 UTC 02:00（北京时间 10:00）检查上游 latest release。
+- 也可在 Actions 里手动运行 `Sync upstream OpenSSH RPM packages`。
+
+手动参数：
+
+| 参数 | 说明 | 默认 |
+|---|---|---|
+| `upstream_tag` | 上游 release tag，留空表示 latest | 空 |
+| `asset_pattern` | 要处理的 asset 通配符 | `openssh_*_rpm-*.zip` |
+| `force` | 本仓库已有同 tag release 时也重新构建并覆盖（同步刷新 release notes） | `false` |
+
+## 目录结构
+
+```
+.
+├── .github/workflows/sync-upstream.yml   # GitHub Actions 工作流
+├── scripts/sync-upstream.sh              # 实际执行同步的脚本
+├── universal-install.sh                  # 通用安装脚本（单一维护点）
+├── .gitattributes                        # 强制 LF 行尾
+├── .gitignore                            # 忽略构建产物
+└── README.md
+```
 
 ## 首次使用
 
@@ -106,14 +136,13 @@ sudo bash install.sh
    ```bash
    git init
    git add .
-   git commit -m "Add OpenSSH RPM upstream sync workflow"
+   git commit -m "Add OpenSSH upstream sync workflow"
    git branch -M main
    git remote add origin git@github.com:<owner>/<repo>.git
    git push -u origin main
    ```
 
 2. 在 Settings → Actions → General → Workflow permissions 选择 Read and write permissions，否则 `GITHUB_TOKEN` 无法创建 Release。
-
 3. 在 Actions 里手动运行一次，或等定时任务。
 
 工作流使用自带的 `GITHUB_TOKEN`，不需要额外 secret。
@@ -136,7 +165,7 @@ bash scripts/sync-upstream.sh
 脚本流程：
 
 1. 读取上游最新 tag（或 `UPSTREAM_TAG` 指定的 tag）。
-2. 本仓库已有同 tag 的 Release 时跳过。
+2. 本仓库已有同 tag 的 Release 时跳过（`force=true` 除外）。
 3. 下载匹配 `ASSET_PATTERN` 的 `.zip`，默认全部，并校验压缩包完整性。
 4. 解压，只留 RPM，注入 `universal-install.sh` 为 `install.sh`。
 5. 重打成同名 `.tgz`。
@@ -146,5 +175,5 @@ bash scripts/sync-upstream.sh
 
 - 安装逻辑只改 `universal-install.sh`，下次构建自动注入。该脚本与 `openssh-deb-repack` 共用同一份实现（自动识别 DEB/RPM 包集），同步修改时两边保持一致。
 - 只处理部分资产时，手动触发并改 `asset_pattern`，例如 `openssh_*_rpm-el9-x86_64.zip`。
-- Release tag 与上游一致，已存在时跳过；要重建时勾选 `force`。
-- 已在 Docker 中基于 CentOS 5.11、6.10、7.9、8.4、Stream 9 和 UOS Server 20（x86_64）验证：从发行版自带 OpenSSH 升级（含旧 sshd_config/PAM 配置）、全新安装、实际 SSH 公钥登录，以及错误包集/架构的拒绝逻辑。
+- Release tag 与上游一致，已存在时跳过；要重建时勾选 `force`，覆盖上传后会同步更新 `SHA256SUMS` 和 release notes。
+- 已在 Docker 中基于 CentOS 5.11、6.10、7.9、Rocky Linux 8、Rocky Linux 9、UOS Server 20（x86_64）验证：从发行版自带 OpenSSH 升级、全新安装、实际 SSH 公钥登录，以及错误包集/架构的拒绝逻辑；另在 openEuler 22.03 LTS-SP1（aarch64）验证过实际升级。aarch64/i686 其余场景仅做打包验证。

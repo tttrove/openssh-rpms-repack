@@ -34,7 +34,9 @@
 # ---------- 非交互执行 ----------
 export DEBIAN_FRONTEND=noninteractive
 export UCF_FORCE_CONFFOLD=1
-export NEEDRESTART_MODE="${NEEDRESTART_MODE:-a}"
+# needrestart 安全默认：仅列出待重启项、不自动重启服务，避免生产 Docker 宿主机
+# 在 apt 安装后因 needrestart 自动重启 docker/containerd 等业务服务而中断
+export NEEDRESTART_MODE="${NEEDRESTART_MODE:-l}"
 export APT_LISTCHANGES_FRONTEND=none
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export LANG="${LANG:-C}"
