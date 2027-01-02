@@ -14,7 +14,7 @@ variables:
 
 sync-upstream:
   stage: sync
-  image: ubuntu:24.04
+  image: ubuntu:22.04
   timeout: 30m
   resource_group: openssh-rpms-upstream-sync
   rules:
