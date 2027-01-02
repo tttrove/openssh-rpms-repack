@@ -1,8 +1,8 @@
 # OpenSSH RPM 上游包同步
 
-跟踪 [boypt/openssh-rpms](https://github.com/boypt/openssh-rpms) 的 release，把上游的 `.zip` 包重新打包成带本仓库 `universal-install.sh` 的 `.tgz`，发布到本仓库的 GitLab Release（资产存放在 GitLab Generic Package Registry）。EL5/6/7/8/9（x86_64、i686、aarch64）和 UOS 20 都处理。
+跟踪 [boypt/openssh-rpms](https://github.com/boypt/openssh-rpms) 的 release，把上游的 `.zip` 包重新打包成带本仓库 `universal-install.sh` 的 `.tgz`，发布到本仓库的 Release。EL5/6/7/8/9（x86_64、i686、aarch64）和 UOS 20 都处理。
 
-本仓库与姊妹项目 [openssh-deb-repack](https://scm.microvideo.cn/gitlab/shiyaof/openssh-deb-repack) 共用同一份 `universal-install.sh`（自动识别目录内的 DEB/RPM 包集），工作流、输出资产结构、SSH 配置策略和文档结构保持一致；区别只在包格式与适用发行版。
+本仓库与姊妹项目 [openssh-deb-repack](https://github.com/tttrove/openssh-deb-repack) 共用同一份 `universal-install.sh`（自动识别目录内的 DEB/RPM 包集），工作流、输出资产结构、SSH 配置策略和文档结构保持一致；区别只在包格式与适用发行版。
 
 > 本项目不是 boypt/openssh-rpms 的官方项目，只是基于其 release 重新打包。
 
@@ -55,9 +55,7 @@
 <upstream-asset-name>.tgz
 ```
 
-例如 `openssh_v10.6p2_b1_rpm-el9-x86_64.zip` 对应 `openssh_v10.6p2_b1_rpm-el9-x86_64.tgz`。具体版本、tag 和架构以最新 Release 为准：
-
-https://scm.microvideo.cn/gitlab/shiyaof/openssh-rpms-repack/-/releases
+例如 `openssh_v10.6p2_b1_rpm-el9-x86_64.zip` 对应 `openssh_v10.6p2_b1_rpm-el9-x86_64.tgz`。具体版本、tag 和架构以本仓库最新的 Release 为准。
 
 Release 附带 `SHA256SUMS`。每个 tgz 包含顶层同名目录，内含上游的 3 个 RPM（`openssh`、`openssh-clients`、`openssh-server`）以及本仓库最新的 `universal-install.sh`（重命名为 `install.sh`）。
 
@@ -130,8 +128,8 @@ RPM 包集额外行为：
 
 ## 工作流
 
-- 每天 UTC 02:00（北京时间 10:00）通过 GitLab Pipeline Schedule 检查上游 latest release。
-- 也可在 GitLab 的 CI/CD → Pipelines → Run pipeline 里手动运行，并填写以下变量。
+- 每天 UTC 02:00（北京时间 10:00）自动检查上游 latest release。
+- 也可在 CI/CD 流水线页面手动运行，并填写以下变量。
 
 手动变量：
 
@@ -145,7 +143,7 @@ RPM 包集额外行为：
 
 ```
 .
-├── .gitlab-ci.yml                        # GitLab CI 工作流
+├── .gitlab-ci.yml                        # CI 工作流
 ├── scripts/sync-upstream.sh              # 实际执行同步的脚本
 ├── universal-install.sh                  # 通用安装脚本（单一维护点）
 ├── .gitattributes                        # 强制 LF 行尾
@@ -155,21 +153,20 @@ RPM 包集额外行为：
 
 ## 首次使用
 
-1. 在 GitLab 创建私有仓库，推上去：
+1. 创建仓库并推上去：
 
    ```bash
    git init
    git add .
    git commit -m "Add OpenSSH upstream sync workflow"
    git branch -M main
-   git remote add gitlab ssh://git@scm.microvideo.cn:8022/shiyaof/openssh-rpms-repack.git
-   git push -u gitlab main
+   git remote add origin <仓库地址>
+   git push -u origin main
    ```
 
-2. 在项目 Settings → Access tokens 创建带 `api` 权限的令牌，添加到 Settings → CI/CD → Variables，键为 `GITLAB_TOKEN` 并勾选 Masked。
-3. 在 CI/CD → Pipeline schedules 新建每天 UTC 02:00 的定时任务，或手动 Run pipeline 一次。
+2. 如使用 GitLab CI：在项目 Settings → Access tokens 创建带 `api` 权限的令牌，添加到 Settings → CI/CD → Variables，键为 `GITLAB_TOKEN` 并勾选 Masked；然后在 CI/CD → Pipeline schedules 新建每天 UTC 02:00 的定时任务，或手动 Run pipeline 一次。
 
-GitLab CI 使用 `GITLAB_TOKEN` 发布 Release 和上传 Generic Package Registry；未配置时回退使用 `CI_JOB_TOKEN`。如果访问 GitHub API 触发限流，可再添加 `GITHUB_TOKEN` 变量（只读访问公开仓库即可）。
+GitLab CI 使用 `GITLAB_TOKEN` 发布 Release 和上传 Release 资产（Generic Package Registry）；未配置时回退使用 `CI_JOB_TOKEN`。如果访问 GitHub API 触发限流，可再添加 `GITHUB_TOKEN` 变量（只读访问公开仓库即可）。
 
 ## 本地测试
 
@@ -201,7 +198,7 @@ bash scripts/sync-upstream.sh
 3. 下载匹配 `ASSET_PATTERN` 的 `.zip`，默认全部，并校验压缩包完整性。
 4. 解压，只留 RPM，注入 `universal-install.sh` 为 `install.sh`。
 5. 重打成同名 `.tgz`。
-6. 生成 `SHA256SUMS` 和 release notes；`DRY_RUN=true` 时停止，否则上传到 GitLab Generic Package Registry 并发布 GitLab Release。
+6. 生成 `SHA256SUMS` 和 release notes；`DRY_RUN=true` 时停止，否则上传 Release 资产并发布 Release。
 
 ## 维护
 
