@@ -11,6 +11,9 @@ variables:
   FORCE:
     value: "false"
     description: "即使本仓库已存在同 tag 的 release 也重新构建并覆盖"
+  GITHUB_DOWNLOAD_PREFIX:
+    value: "https://gh-proxy.org/"
+    description: "GitHub Release 资产下载代理前缀，留空表示直连"
 
 sync-upstream:
   stage: sync

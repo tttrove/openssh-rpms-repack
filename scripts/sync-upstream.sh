@@ -19,6 +19,7 @@ UPSTREAM_REPO="${UPSTREAM_REPO#https://github.com/}"
 UPSTREAM_REPO="${UPSTREAM_REPO%.git}"
 GITHUB_API_URL="${GITHUB_API_URL:-https://api.github.com}"
 GITHUB_API_URL="${GITHUB_API_URL%/}"
+GITHUB_DOWNLOAD_PREFIX="${GITHUB_DOWNLOAD_PREFIX:-}"
 GITLAB_PACKAGE_NAME="${GITLAB_PACKAGE_NAME:-openssh-rpms-repack}"
 UNIVERSAL_INSTALL="${UNIVERSAL_INSTALL:-universal-install.sh}"
 ASSET_PATTERN="${ASSET_PATTERN:-openssh_*_rpm-*.zip}"
@@ -247,6 +248,9 @@ for asset in "${ASSETS[@]}"; do
   if [ -z "$asset_url" ] || [ "$asset_url" = "null" ]; then
     echo "ERROR: no download URL for upstream asset ${asset}" >&2
     exit 1
+  fi
+  if [ -n "$GITHUB_DOWNLOAD_PREFIX" ]; then
+    asset_url="${GITHUB_DOWNLOAD_PREFIX%/}/${asset_url}"
   fi
   ok=false
   for attempt in 1 2 3; do
