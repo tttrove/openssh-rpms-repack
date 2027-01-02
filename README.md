@@ -139,12 +139,14 @@ RPM 包集额外行为：
 | `ASSET_PATTERN` | 要处理的 asset 通配符 | `openssh_*_rpm-*.zip` |
 | `FORCE` | 本仓库已有同 tag release 时也重新构建并覆盖（同步刷新 release notes） | `false` |
 | `GITHUB_DOWNLOAD_PREFIX` | GitHub Release 资产下载代理前缀，留空表示直连 | `https://gh-proxy.org/` |
+| `DOWNLOAD_JOBS` | 同时下载 GitHub Release 资产的并发数 | `4` |
 
 ## 目录结构
 
 ```
 .
-├── .gitlab-ci.yml                        # CI 工作流
+├── .gitlab-ci.yml                        # CI 配置
+├── docs/ci-setup.md                      # CI 配置与平台说明
 ├── scripts/sync-upstream.sh              # 实际执行同步的脚本
 ├── universal-install.sh                  # 通用安装脚本（单一维护点）
 ├── .gitattributes                        # 强制 LF 行尾
@@ -165,9 +167,7 @@ RPM 包集额外行为：
    git push -u origin main
    ```
 
-2. 如使用 GitLab CI：在项目 Settings → Access tokens 创建带 `api` 权限的令牌，添加到 Settings → CI/CD → Variables，键为 `GITLAB_TOKEN` 并勾选 Masked；然后在 CI/CD → Pipeline schedules 新建每天 UTC 02:00 的定时任务，或手动 Run pipeline 一次。
-
-GitLab CI 使用 `GITLAB_TOKEN` 发布 Release 和上传 Release 资产（Generic Package Registry）；未配置时回退使用 `CI_JOB_TOKEN`。如果访问 GitHub API 触发限流，可再添加 `GITHUB_TOKEN` 变量（只读访问公开仓库即可）。
+2. 配置 CI 定时同步与手动触发（变量见上）；平台相关配置步骤见 [`docs/ci-setup.md`](docs/ci-setup.md)。
 
 ## 本地测试
 
@@ -179,24 +179,15 @@ UPSTREAM_REPO=boypt/openssh-rpms \
 bash scripts/sync-upstream.sh
 ```
 
-若网络环境需要代理，可先设置 `HTTP_PROXY` / `HTTPS_PROXY`。确认 `dist/` 里的文件没问题后，设置 GitLab 相关变量并去掉 `DRY_RUN=true` 再运行一次，才会发布 Release：
+若网络环境需要代理，可先设置 `HTTP_PROXY` / `HTTPS_PROXY`；如果 GitHub Release 资产下载较慢，可设置 `GITHUB_DOWNLOAD_PREFIX=https://gh-proxy.org/`。确认 `dist/` 里的文件没问题后，去掉 `DRY_RUN=true` 再运行一次即可发布 Release；本地发布所需的平台变量和示例见 [`docs/ci-setup.md`](docs/ci-setup.md)。
 
-```bash
-GITLAB_TOKEN=<api token> \
-TARGET_PROJECT_ID=<project id> \
-GITLAB_API_URL=https://scm.microvideo.cn/gitlab/api/v4 \
-GITLAB_PROJECT_URL=https://scm.microvideo.cn/gitlab/shiyaof/openssh-rpms-repack \
-UPSTREAM_REPO=boypt/openssh-rpms \
-bash scripts/sync-upstream.sh
-```
-
-也可以用 `ASSET_PATTERN` 只处理部分资产，例如 `ASSET_PATTERN='openssh_*_rpm-el9-x86_64.zip'`。
+下载并发数默认 4，可用 `DOWNLOAD_JOBS` 调整；也可以用 `ASSET_PATTERN` 只处理部分资产，例如 `ASSET_PATTERN='openssh_*_rpm-el9-x86_64.zip'`。
 
 脚本流程：
 
 1. 读取上游最新 tag（或 `UPSTREAM_TAG` 指定的 tag）。
 2. 本仓库已有同 tag 的 Release 时跳过（`FORCE=true` 除外）。
-3. 下载匹配 `ASSET_PATTERN` 的 `.zip`，默认全部，并校验压缩包完整性。
+3. 并发下载匹配 `ASSET_PATTERN` 的 `.zip`（默认全部，并发数由 `DOWNLOAD_JOBS` 控制），并校验压缩包完整性。
 4. 解压，只留 RPM，注入 `universal-install.sh` 为 `install.sh`。
 5. 重打成同名 `.tgz`。
 6. 生成 `SHA256SUMS` 和 release notes；`DRY_RUN=true` 时停止，否则上传 Release 资产并发布 Release。

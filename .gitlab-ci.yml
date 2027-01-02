@@ -14,6 +14,9 @@ variables:
   GITHUB_DOWNLOAD_PREFIX:
     value: "https://gh-proxy.org/"
     description: "GitHub Release 资产下载代理前缀，留空表示直连"
+  DOWNLOAD_JOBS:
+    value: "4"
+    description: "同时下载 GitHub Release 资产的并发数"
 
 sync-upstream:
   stage: sync
