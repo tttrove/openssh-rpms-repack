@@ -18,8 +18,8 @@
 在 **CI/CD → Pipeline schedules** 新建：
 
 - Ref：`main`
-- Cron：`0 2 * * *`
-- 时区：`UTC`（北京时间每天 10:00）
+- Cron：`0 10 * * *`
+- 时区：`Asia/Shanghai`（UTC+8，北京时间；GitLab 不接受 `CST` 缩写）
 
 也可以在 **CI/CD → Pipelines → Run pipeline** 手动触发，并填写 `UPSTREAM_TAG`、`ASSET_PATTERN`、`FORCE`、`DOWNLOAD_JOBS`、`GITHUB_DOWNLOAD_PREFIX`。
 
