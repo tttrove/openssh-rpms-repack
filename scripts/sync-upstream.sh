@@ -1,21 +1,34 @@
 #!/usr/bin/env bash
 # 同步 boypt/openssh-rpms 的最新 release：
-#   1. 下载上游 release 中所有匹配的 .zip 资产
+#   1. 通过 GitHub API 下载上游 release 中所有匹配的 .zip 资产
 #   2. 解压并只保留 RPM 文件
 #   3. 注入本仓库的 universal-install.sh（重命名为 install.sh）
 #   4. 重新打包为同名 .tgz
-#   5. 创建/更新本仓库的 GitHub Release 并上传 assets 与 SHA256SUMS
+#   5. 创建/更新本仓库的 GitLab Release，并把 assets 上传到 Generic Package Registry
 #
-# 依赖：gh、bash、unzip、tar、md5sum、sha256sum
+# 依赖：curl、jq、bash、unzip、tar、md5sum、sha256sum
 set -euo pipefail
 
+# Windows 下 jq 可能输出 CRLF，统一去掉 \r，避免资产名/ID 带尾随回车
+jq() {
+  command jq "$@" | tr -d '\r'
+}
+
 UPSTREAM_REPO="${UPSTREAM_REPO:-boypt/openssh-rpms}"
-TARGET_REPO="${TARGET_REPO:?TARGET_REPO is required}"
+UPSTREAM_REPO="${UPSTREAM_REPO#https://github.com/}"
+UPSTREAM_REPO="${UPSTREAM_REPO%.git}"
+GITHUB_API_URL="${GITHUB_API_URL:-https://api.github.com}"
+GITHUB_API_URL="${GITHUB_API_URL%/}"
+GITLAB_PACKAGE_NAME="${GITLAB_PACKAGE_NAME:-openssh-rpms-repack}"
 UNIVERSAL_INSTALL="${UNIVERSAL_INSTALL:-universal-install.sh}"
 ASSET_PATTERN="${ASSET_PATTERN:-openssh_*_rpm-*.zip}"
 FORCE="${FORCE:-false}"
 DRY_RUN="${DRY_RUN:-false}"
 UPSTREAM_TAG="${UPSTREAM_TAG:-}"
+
+TARGET_PROJECT_ID="${TARGET_PROJECT_ID:-${CI_PROJECT_ID:-}}"
+GITLAB_API_URL="${GITLAB_API_URL:-${CI_API_V4_URL:-}}"
+GITLAB_PROJECT_URL="${GITLAB_PROJECT_URL:-${CI_PROJECT_URL:-}}"
 
 if [ ! -f "$UNIVERSAL_INSTALL" ]; then
   echo "ERROR: $UNIVERSAL_INSTALL not found" >&2
@@ -23,10 +36,169 @@ if [ ! -f "$UNIVERSAL_INSTALL" ]; then
 fi
 bash -n "$UNIVERSAL_INSTALL"
 
+github_api_get() {
+  local path="$1"
+  local headers=(-H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    headers+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+  fi
+  curl -sS --fail-with-body --connect-timeout 30 --max-time 120 "${headers[@]}" "${GITHUB_API_URL}${path}"
+}
+
+gitlab_api() {
+  local method="$1"
+  local url="$2"
+  shift 2
+  curl -sS --fail-with-body --connect-timeout 30 --max-time 300 --request "$method" "${GITLAB_AUTH[@]}" "$@" "$url"
+}
+
+init_gitlab_config() {
+  : "${TARGET_PROJECT_ID:?TARGET_PROJECT_ID (or CI_PROJECT_ID) is required}"
+  : "${GITLAB_API_URL:?GITLAB_API_URL (or CI_API_V4_URL) is required}"
+  GITLAB_API_URL="${GITLAB_API_URL%/}"
+  GITLAB_PROJECT_URL="${GITLAB_PROJECT_URL%/}"
+
+  if [ -n "${GITLAB_TOKEN:-}" ]; then
+    GITLAB_AUTH=(-H "PRIVATE-TOKEN: ${GITLAB_TOKEN}")
+  elif [ -n "${CI_JOB_TOKEN:-}" ]; then
+    GITLAB_AUTH=(-H "JOB-TOKEN: ${CI_JOB_TOKEN}")
+  else
+    echo "ERROR: GITLAB_TOKEN or CI_JOB_TOKEN is required" >&2
+    exit 1
+  fi
+
+  if [ -z "$GITLAB_PROJECT_URL" ]; then
+    GITLAB_PROJECT_URL=$(gitlab_api GET "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}" | jq -r '.web_url')
+    GITLAB_PROJECT_URL="${GITLAB_PROJECT_URL%/}"
+  fi
+}
+
+urlencode() {
+  jq -rn --arg v "$1" '$v|@uri'
+}
+
+gitlab_release_exists() {
+  local tag="$1"
+  local encoded_tag code
+  encoded_tag=$(urlencode "$tag")
+  code=$(curl -sS --connect-timeout 30 --max-time 120 -o /dev/null -w '%{http_code}' "${GITLAB_AUTH[@]}" \
+    "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/releases/${encoded_tag}")
+  case "$code" in
+    200) return 0 ;;
+    404) return 1 ;;
+    *)
+      echo "ERROR: GitLab API returned HTTP ${code} while checking release ${tag}" >&2
+      exit 1
+      ;;
+  esac
+}
+
+delete_gitlab_package_version() {
+  local enc_name enc_version ids id
+  enc_name=$(urlencode "$GITLAB_PACKAGE_NAME")
+  enc_version=$(urlencode "$TAG")
+  ids=$(gitlab_api GET "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/packages?package_type=generic&package_name=${enc_name}&package_version=${enc_version}&per_page=100" |
+    jq -r --arg v "$TAG" '.[] | select(.version == $v) | .id')
+  for id in $ids; do
+    gitlab_api DELETE "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/packages/${id}" >/dev/null
+  done
+}
+
+upload_gitlab_asset() {
+  local file="$1"
+  local file_name enc_name enc_version enc_file
+  file_name=$(basename "$file")
+  enc_name=$(urlencode "$GITLAB_PACKAGE_NAME")
+  enc_version=$(urlencode "$TAG")
+  enc_file=$(urlencode "$file_name")
+  curl -sS --fail-with-body --connect-timeout 30 --max-time 600 --request PUT "${GITLAB_AUTH[@]}" \
+    --upload-file "$file" \
+    "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/packages/generic/${enc_name}/${enc_version}/${enc_file}" \
+    >/dev/null
+}
+
+build_release_links() {
+  local files_json="$1"
+  local links='[]'
+  local f file_name file_id url
+  for f in dist/*.tgz dist/SHA256SUMS; do
+    file_name=$(basename "$f")
+    file_id=$(printf '%s' "$files_json" | jq -r --arg n "$file_name" '.[] | select(.file_name == $n) | .id' | head -n1)
+    if [ -z "$file_id" ] || [ "$file_id" = "null" ]; then
+      echo "ERROR: uploaded package file ${file_name} not found in GitLab package registry" >&2
+      exit 1
+    fi
+    url="${GITLAB_PROJECT_URL}/-/package_files/${file_id}/download"
+    links=$(printf '%s' "$links" | jq -c --arg n "$file_name" --arg u "$url" \
+      '. + [{name: $n, url: $u, link_type: "package"}]')
+  done
+  printf '%s' "$links"
+}
+
+publish_gitlab_release() {
+  local enc_name enc_version package_id files_json links_json
+  local enc_tag existing_links link_id link payload
+
+  echo "Uploading release assets to GitLab project ${TARGET_PROJECT_ID}..."
+  delete_gitlab_package_version
+  for f in dist/*.tgz dist/SHA256SUMS; do
+    echo "Uploading $(basename "$f")..."
+    upload_gitlab_asset "$f"
+  done
+
+  enc_name=$(urlencode "$GITLAB_PACKAGE_NAME")
+  enc_version=$(urlencode "$TAG")
+  package_id=$(gitlab_api GET "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/packages?package_type=generic&package_name=${enc_name}&package_version=${enc_version}&per_page=100" |
+    jq -r --arg v "$TAG" '.[] | select(.version == $v) | .id' | head -n1)
+  if [ -z "$package_id" ] || [ "$package_id" = "null" ]; then
+    echo "ERROR: GitLab package ${GITLAB_PACKAGE_NAME}@${TAG} was not created" >&2
+    exit 1
+  fi
+
+  files_json=$(gitlab_api GET "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/packages/${package_id}/package_files?per_page=100")
+  links_json=$(build_release_links "$files_json")
+  enc_tag=$(urlencode "$TAG")
+
+  if gitlab_release_exists "$TAG"; then
+    payload=$(jq -n \
+      --arg name "$RELEASE_TITLE" \
+      --arg description "$(cat release-notes.md)" \
+      '{name: $name, description: $description}')
+    gitlab_api PUT "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/releases/${enc_tag}" \
+      -H "Content-Type: application/json" --data "$payload" >/dev/null
+
+    existing_links=$(gitlab_api GET "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/releases/${enc_tag}/assets/links?per_page=100")
+    for link_id in $(printf '%s' "$existing_links" | jq -r '.[].id'); do
+      gitlab_api DELETE "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/releases/${enc_tag}/assets/links/${link_id}" >/dev/null
+    done
+    while IFS= read -r link; do
+      [ -n "$link" ] || continue
+      gitlab_api POST "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/releases/${enc_tag}/assets/links" \
+        -H "Content-Type: application/json" --data "$link" >/dev/null
+    done < <(printf '%s' "$links_json" | jq -c '.[]')
+  else
+    payload=$(jq -n \
+      --arg name "$RELEASE_TITLE" \
+      --arg tag "$TAG" \
+      --arg ref "${GITLAB_RELEASE_REF:-${CI_DEFAULT_BRANCH:-main}}" \
+      --arg description "$(cat release-notes.md)" \
+      --argjson links "$links_json" \
+      '{name: $name, tag_name: $tag, ref: $ref, description: $description, assets: {links: $links}}')
+    gitlab_api POST "${GITLAB_API_URL}/projects/${TARGET_PROJECT_ID}/releases" \
+      -H "Content-Type: application/json" --data "$payload" >/dev/null
+  fi
+
+  echo "Published ${TAG} to GitLab project ${TARGET_PROJECT_ID}."
+}
+
+if [ "$DRY_RUN" != "true" ]; then
+  init_gitlab_config
+fi
+
 if [ -n "$UPSTREAM_TAG" ]; then
   TAG="$UPSTREAM_TAG"
 else
-  TAG=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name)
+  TAG=$(github_api_get "/repos/${UPSTREAM_REPO}/releases/latest" | jq -r '.tag_name')
 fi
 
 if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
@@ -34,19 +206,28 @@ if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
   exit 1
 fi
 
-echo "Upstream: ${UPSTREAM_REPO}@${TAG}"
-echo "Target:   ${TARGET_REPO}"
-echo "Pattern:  ${ASSET_PATTERN}"
+RELEASE_TITLE="${RELEASE_TITLE:-OpenSSH RPM ${TAG}}"
 
-if [ "$DRY_RUN" != "true" ] && gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1 && [ "$FORCE" != "true" ]; then
-  echo "Release ${TAG} already exists in ${TARGET_REPO}; nothing to do."
+echo "Upstream: ${UPSTREAM_REPO}@${TAG}"
+echo "Pattern:  ${ASSET_PATTERN}"
+if [ "$DRY_RUN" = "true" ]; then
+  echo "Target:   DRY_RUN"
+else
+  echo "Target:   GitLab project ${TARGET_PROJECT_ID} (${GITLAB_PROJECT_URL})"
+fi
+
+if [ "$DRY_RUN" != "true" ] && gitlab_release_exists "$TAG" && [ "$FORCE" != "true" ]; then
+  echo "Release ${TAG} already exists in GitLab project ${TARGET_PROJECT_ID}; nothing to do."
   exit 0
 fi
 
 rm -rf upstream work dist
 mkdir -p upstream work dist
 
-mapfile -t ALL_ASSETS < <(gh release view "$TAG" --repo "$UPSTREAM_REPO" --json assets --jq '.assets[].name')
+# 先把上游 release 元数据缓存到 upstream/release.json，供列出/下载资产复用
+github_api_get "/repos/${UPSTREAM_REPO}/releases/tags/$(urlencode "$TAG")" > upstream/release.json
+
+mapfile -t ALL_ASSETS < <(jq -r '.assets[].name' upstream/release.json)
 ASSETS=()
 for asset in "${ALL_ASSETS[@]}"; do
   # shellcheck disable=SC2053
@@ -62,25 +243,30 @@ fi
 
 for asset in "${ASSETS[@]}"; do
   echo "Downloading ${asset}..."
+  asset_url=$(jq -r --arg name "$asset" '.assets[] | select(.name == $name) | .browser_download_url' upstream/release.json | head -n1)
+  if [ -z "$asset_url" ] || [ "$asset_url" = "null" ]; then
+    echo "ERROR: no download URL for upstream asset ${asset}" >&2
+    exit 1
+  fi
   ok=false
   for attempt in 1 2 3; do
     rm -f "upstream/${asset}"
-    if gh release download "$TAG" \
-      --repo "$UPSTREAM_REPO" \
-      --pattern "$asset" \
-      --dir upstream \
-      --clobber &&
+    if curl -sS --fail-with-body -L \
+      --connect-timeout 30 --max-time 900 --speed-time 60 --speed-limit 1024 \
+      --retry 3 --retry-delay 3 \
+      -o "upstream/${asset}" \
+      "$asset_url" &&
       [ -s "upstream/${asset}" ] &&
       unzip -tq "upstream/${asset}" >/dev/null 2>&1; then
       ok=true
       break
     fi
-    echo "::warning::download failed or invalid archive for ${asset} (attempt ${attempt}/3)"
+    echo "WARNING: download failed or invalid archive for ${asset} (attempt ${attempt}/3)" >&2
     rm -f "upstream/${asset}"
     sleep 3
   done
   if [ "$ok" != "true" ]; then
-    echo "::warning::could not download ${asset}; skipping"
+    echo "WARNING: could not download ${asset}; skipping" >&2
   fi
 done
 
@@ -134,7 +320,7 @@ for archive in upstream/*.zip; do
 
   count=$(find "work/$name" -maxdepth 1 -type f -name '*.rpm' | wc -l | tr -d ' ')
   if [ "$count" -ne 3 ]; then
-    echo "::warning::${name} contains ${count} rpm files (expected 3)"
+    echo "WARNING: ${name} contains ${count} rpm files (expected 3)" >&2
   fi
 
   cp "$UNIVERSAL_INSTALL" "work/$name/install.sh"
@@ -179,7 +365,7 @@ cd ..
     echo "| \`${file}\` | \`${hash}\` |"
   done < dist/SHA256SUMS
   echo ""
-  echo "Generated by GitHub Actions. \`universal-install.sh\` has been injected into every tgz as \`install.sh\`."
+  echo "Generated by GitLab CI. \`universal-install.sh\` has been injected into every tgz as \`install.sh\`."
   echo ""
   echo "Supported: EL5/EL6/EL7/EL8/EL9 and UOS 20 (see README)."
 } > release-notes.md
@@ -192,16 +378,4 @@ if [ "$DRY_RUN" = "true" ]; then
   exit 0
 fi
 
-if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
-  gh release upload "$TAG" dist/*.tgz dist/SHA256SUMS \
-    --repo "$TARGET_REPO" --clobber
-  # 覆盖已有 Release 时同步更新 release notes，避免说明里的旧 SHA256 与资产不一致
-  gh release edit "$TAG" --repo "$TARGET_REPO" --notes-file release-notes.md
-else
-  gh release create "$TAG" dist/*.tgz dist/SHA256SUMS \
-    --repo "$TARGET_REPO" \
-    --title "OpenSSH RPM ${TAG}" \
-    --notes-file release-notes.md
-fi
-
-echo "Published ${TAG} to ${TARGET_REPO}."
+publish_gitlab_release
